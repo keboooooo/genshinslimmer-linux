@@ -94,13 +94,15 @@ class HelpDialog(QDialog):
         body = QLabel(
             "<h3>What this tool does</h3>"
             "<p>It replaces opposite-Traveler cutscene videos (<code>*_Girl.usm</code> or "
-            "<code>*_Boy.usm</code>) with empty <b>0-byte stub files</b> and updates Genshin's "
-            "local manifest files (<code>res_versions_persist</code> &amp; "
-            "<code>res_versions_streaming</code>) so the game treats them as valid.</p>"
+            "<code>*_Boy.usm</code>) with empty <b>0-byte stub files</b>, updates Genshin's "
+            "persistent manifests (<code>res_versions_persist</code>), aligns "
+            "<code>res_revision</code> &amp; <code>res_revision_eternal</code>, and clears "
+            "partial download queues so the login door treats stubs as valid.</p>"
             "<h3>How updates behave</h3>"
             "<ul>"
-            "<li><b>Small in-game updates / hotfixes:</b> Your stubs stay intact and will "
-            "not trigger a massive 20+ GB redownload at the login door.</li>"
+            "<li><b>Small in-game updates / hotfixes:</b> Your stubs stay intact. If a silent "
+            "hotfix triggers a 20 GB download loop at the login door, close Genshin and click "
+            "<b>Sync Revision / Stop Redownload</b>.</li>"
             "<li><b>Major version updates (e.g. 7.3 &rarr; 7.4):</b> Click "
             "<b>Restore Backup</b> first, update via AAGL, launch Genshin once so it writes a "
             "fresh manifest, close Genshin, then click <b>Slim Cutscenes</b> again.</li>"
@@ -119,6 +121,51 @@ class HelpDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
+
+
+class SyncRevisionDialog(QDialog):
+    """Dialog to confirm or override the R-revision when stopping a redownload loop."""
+
+    def __init__(self, rev_info: core.RevisionInfo, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Sync Revision / Stop Redownload")
+        self.setMinimumWidth(460)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        msg = QLabel(
+            "Aligns <code>res_revision</code> and <code>res_revision_eternal</code> with the "
+            "latest server R-revision, deletes partial download queues in "
+            "<code>Persistent/VideoAssets</code> (and <code>*versions_remote*</code>), and "
+            "re-syncs <code>res_versions_persist</code>.<br><br>"
+            f"<b>Current res_revision:</b> {rev_info.res_revision or 'missing'}<br>"
+            f"<b>Current res_revision_eternal:</b> {rev_info.res_revision_eternal or 'missing'}<br>"
+            f"<b>Queued video files:</b> {core.format_bytes(rev_info.queued_video_bytes)}"
+        )
+        msg.setWordWrap(True)
+        msg.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(msg)
+
+        rev_row = QHBoxLayout()
+        rev_row.addWidget(QLabel("<b>Target R-Revision:</b>"))
+        self.txt_revision = QLineEdit(rev_info.detected_target or "")
+        self.txt_revision.setPlaceholderText("Numeric R-revision (e.g. 50044743)")
+        rev_row.addWidget(self.txt_revision, 1)
+        layout.addLayout(rev_row)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Sync & Clean Queue")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @property
+    def target_revision(self) -> str | None:
+        val = self.txt_revision.text().strip()
+        return val if val else None
 
 
 class RestoreDialog(QDialog):
@@ -330,10 +377,10 @@ class MainWindow(QMainWindow):
         cfg_layout.addWidget(QLabel("<b>Options:</b>"), 2, 0)
         opt_row = QHBoxLayout()
         opt_row.setSpacing(18)
-        self.chk_clean_tmp = QCheckBox("Clean stuck *.tmp download files")
+        self.chk_clean_tmp = QCheckBox("Sync R-revision && clear partial redownload queues")
         self.chk_clean_tmp.setChecked(True)
         self.chk_clean_tmp.setToolTip(
-            "Removes leftover *.tmp queues in Persistent/VideoAssets if an update was interrupted."
+            "Aligns res_revision / res_revision_eternal and clears Persistent/VideoAssets & *versions_remote* so the login door won't redownload 20 GB."
         )
         self.chk_sync_pkg = QCheckBox("Also sync pkg_version (optional)")
         self.chk_sync_pkg.setChecked(False)
@@ -392,14 +439,17 @@ class MainWindow(QMainWindow):
         c_man.setObjectName("Card")
         l_man = QVBoxLayout(c_man)
         l_man.setContentsMargins(14, 12, 14, 12)
-        t3 = QLabel("MANIFESTS & BACKUP")
+        t3 = QLabel("MANIFESTS & REVISION")
         t3.setObjectName("CardTitle")
         self.lbl_manifest_info = QLabel("—")
         self.lbl_manifest_info.setWordWrap(True)
+        self.lbl_revision_info = QLabel("—")
+        self.lbl_revision_info.setWordWrap(True)
         self.lbl_backup_info = QLabel("—")
         self.lbl_backup_info.setWordWrap(True)
         l_man.addWidget(t3)
         l_man.addWidget(self.lbl_manifest_info)
+        l_man.addWidget(self.lbl_revision_info)
         l_man.addWidget(self.lbl_backup_info)
         l_man.addStretch()
         cards_row.addWidget(c_man, 1)
@@ -418,6 +468,13 @@ class MainWindow(QMainWindow):
         self.btn_slim.setObjectName("PrimaryBtn")
         self.btn_slim.clicked.connect(self.on_slim_clicked)
         act_row.addWidget(self.btn_slim)
+
+        self.btn_sync_rev = QPushButton("Sync Revision / Stop Redownload")
+        self.btn_sync_rev.setToolTip(
+            "Aligns res_revision + res_revision_eternal, clears Persistent/VideoAssets queues, and re-syncs manifests."
+        )
+        self.btn_sync_rev.clicked.connect(self.on_sync_revision_clicked)
+        act_row.addWidget(self.btn_sync_rev)
 
         self.btn_restore = QPushButton("Restore Backup")
         self.btn_restore.clicked.connect(self.on_restore_clicked)
@@ -547,6 +604,7 @@ class MainWindow(QMainWindow):
             self.lbl_reclaim_metric.setText("—")
             self.lbl_vid_sub.setText("—")
             self.lbl_manifest_info.setText("—")
+            self.lbl_revision_info.setText("—")
             self.lbl_backup_info.setText("—")
             self.table.setRowCount(0)
             self._set_banner(
@@ -582,14 +640,23 @@ class MainWindow(QMainWindow):
             f"{report.stubbed_count} / {total_targets} target cutscenes stubbed"
         )
 
-        # Manifests & backup card
+        # Manifests, revision & backup card
         p_cnt = report.manifest_counts.get("res_versions_persist")
-        s_cnt = report.manifest_counts.get("res_versions_streaming")
         p_txt = f"{p_cnt[0]}/{p_cnt[1]}" if p_cnt else "missing"
-        s_txt = f"{s_cnt[0]}/{s_cnt[1]}" if s_cnt else "missing"
-        self.lbl_manifest_info.setText(
-            f"<b>persist:</b> {p_txt} &nbsp;|&nbsp; <b>streaming:</b> {s_txt}"
-        )
+        self.lbl_manifest_info.setText(f"<b>persist:</b> {p_txt} synced")
+
+        rev = report.revision_info
+        rev_cur = rev.res_revision or "missing"
+        rev_tgt = rev.detected_target or "—"
+        if rev.needs_sync:
+            amber = "#f2cc60" if self._is_dark_theme() else "#9a6700"
+            self.lbl_revision_info.setText(
+                f"<span style='color:{amber}; font-weight:600;'>"
+                f"R-rev: {rev_cur} (target {rev_tgt})</span>"
+            )
+        else:
+            self.lbl_revision_info.setText(f"<b>R-rev:</b> {rev_cur}")
+
         if report.backup_meta:
             b_ver = report.backup_meta.get("game_version", "?")
             self.lbl_backup_info.setText(f"<b>Backup:</b> Ready (v{b_ver})")
@@ -604,10 +671,21 @@ class MainWindow(QMainWindow):
                 f"GenshinImpact.exe is currently running (PID {pid_str}). "
                 "Wait for any in-game download to finish and close Genshin before slimming or restoring.",
             )
+        elif rev.needs_sync:
+            extra = (
+                f" and {core.format_bytes(rev.queued_video_bytes)} is queued in Persistent/VideoAssets"
+                if rev.queued_video_bytes > 0
+                else ""
+            )
+            self._set_banner(
+                "warn",
+                f"Revision mismatch detected (res_revision={rev_cur}, target={rev_tgt}){extra}. "
+                "Click 'Sync Revision / Stop Redownload' (or 'Slim Cutscenes') to stop the login-door redownload.",
+            )
         elif report.reclaimable_bytes == 0 and total_targets > 0:
             self._set_banner(
                 "ok",
-                f"All {total_targets} opposite-Traveler cutscenes are already slimmed! "
+                f"All {total_targets} opposite-Traveler cutscenes are slimmed & synced! "
                 "Remember to Restore Backup before major version updates.",
             )
         else:
@@ -663,6 +741,7 @@ class MainWindow(QMainWindow):
 
         self.btn_preview.setEnabled(valid and not busy)
         self.btn_slim.setEnabled(valid and not busy and not running)
+        self.btn_sync_rev.setEnabled(valid and not busy and not running)
         self.btn_restore.setEnabled(valid and not busy and not running and has_backup)
 
     def _start_worker(
@@ -714,6 +793,7 @@ class MainWindow(QMainWindow):
                 dry_run=True,
                 sync_pkg_version=sync_pkg,
                 clean_tmp=clean_tmp,
+                sync_revision=clean_tmp,
                 log=log,
             )
 
@@ -730,6 +810,7 @@ class MainWindow(QMainWindow):
             f"Replace <b>{pending}</b> opposite-Traveler cutscene files with 0-byte stubs "
             f"to free <b>{core.format_bytes(r.reclaimable_bytes)}</b>?\n\n"
             "• Clean manifest backups will be saved automatically first.\n"
+            "• res_revision & partial download queues will also be synced/cleaned.\n"
             "• Do NOT click 'Repair Game' in AAGL while slimmed.\n"
             "• Use 'Restore Backup' before major updates (e.g. 7.3 → 7.4).",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -751,6 +832,7 @@ class MainWindow(QMainWindow):
                 dry_run=False,
                 sync_pkg_version=sync_pkg,
                 clean_tmp=clean_tmp,
+                sync_revision=clean_tmp,
                 log=log,
             )
 
@@ -758,8 +840,44 @@ class MainWindow(QMainWindow):
             run,
             "Slim Cutscenes",
             lambda res: (
-                f"Stubbed {res['stubbed_count']} files and freed "
-                f"{core.format_bytes(res['bytes_freed'])}."
+                f"Stubbed {res['stubbed_count']} files ({core.format_bytes(res['bytes_freed'])}), "
+                f"cleaned {core.format_bytes(res.get('cleaned_video_bytes', 0))} queued video(s)"
+                + (
+                    f", and synced R-revision {res['target_revision']}."
+                    if res.get("target_revision")
+                    else "."
+                )
+            ),
+        )
+
+    def on_sync_revision_clicked(self) -> None:
+        if self._report is None:
+            return
+        dlg = SyncRevisionDialog(self._report.revision_info, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        game_dir = self._report.game_dir
+        mc = self.current_mc()
+        target_rev = dlg.target_revision
+
+        def run(log: Callable[[str], None]) -> dict:
+            return core.execute_sync_revision(
+                game_dir,
+                self.backup_dir,
+                mc,
+                revision=target_rev,
+                dry_run=False,
+                log=log,
+            )
+
+        self._start_worker(
+            run,
+            "Sync Revision / Stop Redownload",
+            lambda res: (
+                f"Synced R-revision to {res.get('target_revision') or 'unchanged'}, "
+                f"cleaned {core.format_bytes(res.get('cleaned_video_bytes', 0))} queued video(s), "
+                f"and updated {res.get('manifest_updates', 0)} manifest entries."
             ),
         )
 
